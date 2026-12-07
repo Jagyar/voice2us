@@ -79,6 +79,11 @@ type Code struct {
 	Name    string `json:"n"`
 	Role    Role   `json:"r"`
 	Key     []byte `json:"k,omitempty"` // 32 байта, только в коде RoleA
+	// Восстановление связи с уже знакомым другом: идентификатор старой
+	// дружбы и подтверждение, что приглашающий знает её ключ. Старые
+	// версии приложения эти поля просто игнорируют.
+	ReviveID    string `json:"rid,omitempty"`
+	ReviveProof []byte `json:"rpf,omitempty"`
 	Endpoints
 }
 

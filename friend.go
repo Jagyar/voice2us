@@ -8,7 +8,9 @@ package main
 // обмена кодами.
 
 import (
+	"crypto/hmac"
 	cryptorand "crypto/rand"
+	"crypto/sha256"
 	"encoding/json"
 	"net"
 	"net/netip"
@@ -165,3 +167,54 @@ func listenUDP(port int) (*net.UDPConn, error) {
 }
 
 func randRead(b []byte) (int, error) { return cryptorand.Read(b) }
+
+// reviveProof — подтверждение «я знаю старый ключ дружбы»: HMAC от нового
+// ключа, привязанный к старому. Так приглашение не может подменить
+// запись чужого друга.
+func reviveProof(oldKey, newKey []byte) []byte {
+	m := hmac.New(sha256.New, oldKey)
+	m.Write([]byte("voice2us/v2/revive"))
+	m.Write(newKey)
+	return m.Sum(nil)
+}
+
+// reviveTarget возвращает запись друга, которую это соединение должно
+// «оживить» (а не добавлять нового), либо nil.
+func (s *appState) reviveTarget() *friend {
+	if s.myCode == nil || s.peerCode == nil {
+		return nil
+	}
+	if s.myCode.Role == proto.RoleA { // мы приглашали: id указали сами
+		if s.myCode.ReviveID == "" {
+			return nil
+		}
+		return s.findFriend(s.myCode.ReviveID)
+	}
+	pc := s.peerCode
+	old := s.findFriend(pc.ReviveID)
+	if old == nil || pc.ReviveID == "" || !hmac.Equal(pc.ReviveProof, reviveProof(old.Key, pc.Key)) {
+		return nil
+	}
+	return old
+}
+
+// reviveFriend подменяет ключ, роль и адреса существующей записи, сохраняя
+// имя и место в списке.
+func (s *appState) reviveFriend(old, nf *friend) {
+	nf.Name = old.Name
+	out := make([]*friend, 0, len(s.friends))
+	for _, f := range s.friends {
+		switch {
+		case f == old:
+			out = append(out, nf)
+		case f.ID == nf.ID:
+			// такая запись уже была — не плодим дубль
+		default:
+			out = append(out, f)
+		}
+	}
+	s.friends = out
+	s.saveFriends(s.friends)
+}
+
+func idOf(key []byte) string { return rdv.FriendID(key) }

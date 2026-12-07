@@ -99,6 +99,7 @@ func (s *appState) friendRow(f *friend) fyne.CanvasObject {
 
 func (s *appState) showFriendMenu(f *friend, anchor fyne.CanvasObject) {
 	m := fyne.NewMenu("",
+		fyne.NewMenuItem("Восстановить связь…", func() { s.startInvite(f) }),
 		fyne.NewMenuItem("Переименовать", func() { s.renameFriend(f) }),
 		fyne.NewMenuItem("Удалить", func() { s.deleteFriend(f) }),
 	)
@@ -220,6 +221,17 @@ func (s *appState) directCall(f *friend) {
 }
 
 func (s *appState) startCall(f *friend) {
+	if s.inv != nil {
+		dialog.ShowConfirm("Идёт приглашение",
+			"Чтобы позвонить, нужно отменить приглашение: код друга перестанет действовать. Отменить?",
+			func(ok bool) {
+				if ok && s.inv != nil {
+					s.inv.cancel()
+					s.setStatus("Приглашение отменено. Нажмите «Позвонить» ещё раз.")
+				}
+			}, s.win)
+		return
+	}
 	if !s.acquireSock() {
 		s.setStatus("Подождите: идёт другое соединение.")
 		return

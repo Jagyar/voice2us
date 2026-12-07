@@ -30,7 +30,26 @@ const (
 
 // --- приглашающий ---
 
-func (s *appState) onInvite() {
+// invite — активное приглашение. Живёт, пока друг не ответит, пользователь
+// не отменит его или не истечёт срок (даже если окно с кодом закрыто).
+type invite struct {
+	phrase string
+	until  time.Time
+	cancel context.CancelFunc
+	show   func() // показать окно с кодом
+	ready  bool
+	dlg    dialog.Dialog
+}
+
+func (s *appState) onInvite() { s.startInvite(nil) }
+
+// startInvite создаёт приглашение; с revive != nil — для восстановления
+// связи с уже знакомым другом (его запись обновится, а не задвоится).
+func (s *appState) startInvite(revive *friend) {
+	if s.inv != nil { // приглашение уже создано — просто покажем код
+		s.inv.show()
+		return
+	}
 	if s.engine == nil {
 		s.setStatus("Аудио недоступно: не удалось инициализировать звуковую систему.")
 		return
@@ -61,41 +80,60 @@ func (s *appState) onInvite() {
 	status.Wrapping = fyne.TextWrapWord
 
 	ctx, cancel := context.WithCancel(context.Background())
+	inv := &invite{phrase: phrase, until: time.Now().Add(rdv.PairTTL), cancel: cancel}
+	s.inv = inv
+
+	title := "Пригласить друга"
+	if revive != nil {
+		title = "Восстановить связь: " + revive.Name
+	}
 	copyBtn := widget.NewButtonWithIcon("Скопировать", theme.ContentCopyIcon(), func() {
 		s.win.Clipboard().SetContent(phrase)
 	})
 	copyBtn.Disable()
-	cancelBtn := widget.NewButton("Отмена", cancel)
-	intro := widget.NewLabel("Передайте этот код другу — один раз, голосом или в мессенджере.")
+	hideBtn := widget.NewButton("Скрыть", nil)
+	cancelBtn := widget.NewButton("Отменить приглашение", cancel)
+	cancelBtn.Importance = widget.LowImportance
+	intro := widget.NewLabel("Передайте этот код другу — один раз, голосом или в мессенджере. " +
+		"Код работает 10 минут, даже если закрыть это окно.")
 	intro.Alignment = fyne.TextAlignCenter
 	intro.Wrapping = fyne.TextWrapWord
-	d := dialog.NewCustomWithoutButtons("Пригласить друга", container.NewVBox(
+	inv.dlg = dialog.NewCustomWithoutButtons(title, container.NewVBox(
 		intro,
 		container.NewPadded(code),
 		status,
-		container.NewGridWithColumns(2, copyBtn, cancelBtn),
+		container.NewGridWithColumns(2, copyBtn, hideBtn),
+		cancelBtn,
 	), s.win)
-	d.Resize(fyne.NewSize(340, 0))
-	d.Show()
+	inv.dlg.Resize(fyne.NewSize(340, 0))
+	hideBtn.OnTapped = func() { inv.dlg.Hide() }
+	inv.show = func() { inv.dlg.Show() }
+	inv.dlg.Show()
+	s.renderInviteStrip()
 
 	conn, port, name, client := s.conn, s.prefs.Int(prefUDPPort), s.myName(), s.rdvc
 	go func() {
 		defer cancel()
-		my, peer, msg := s.runInvite(ctx, client, phrase, conn, port, name, func() {
+		my, peer, msg := s.runInvite(ctx, client, phrase, conn, port, name, revive, func() {
 			fyne.Do(func() {
+				inv.ready = true
 				code.Text = phrase
 				code.Refresh()
 				copyBtn.Enable()
-				status.SetText("Ждём друга… Код действует 10 минут.")
+				status.SetText("Ждём друга…")
+				s.renderInviteStrip()
 			})
 		})
 		fyne.Do(func() {
-			d.Hide()
+			inv.dlg.Hide()
+			s.inv = nil
+			s.renderInviteStrip()
 			s.releaseSock()
 			if peer == nil {
 				if msg != "" {
 					s.setStatus(msg)
 				}
+				s.checkIncoming()
 				return
 			}
 			s.myCode = my
@@ -104,11 +142,31 @@ func (s *appState) onInvite() {
 	}()
 }
 
+// renderInviteStrip показывает на главном экране плашку с активным
+// приглашением, пока окно с кодом закрыто.
+func (s *appState) renderInviteStrip() {
+	inv := s.inv
+	if inv == nil || !inv.ready {
+		s.inviteBox.Objects = nil
+		s.inviteBox.Refresh()
+		return
+	}
+	txt := widget.NewLabel("Приглашение " + inv.phrase + " действует до " + inv.until.Format("15:04"))
+	txt.Wrapping = fyne.TextWrapWord
+	show := widget.NewButton("Показать код", func() { inv.show() })
+	cancel := widget.NewButton("Отменить", inv.cancel)
+	cancel.Importance = widget.LowImportance
+	s.inviteBox.Objects = []fyne.CanvasObject{newCard(container.NewVBox(
+		txt, container.NewGridWithColumns(2, show, cancel),
+	))}
+	s.inviteBox.Refresh()
+}
+
 // runInvite выполняется в фоне и единолично владеет сокетом, пока идёт
 // приглашение (сессия на нём ещё не запущена). Возвращает наш код и код
 // друга, либо сообщение об ошибке (пустое — пользователь просто отменил).
 func (s *appState) runInvite(ctx context.Context, c *rdv.Client, phrase string, conn *net.UDPConn,
-	port int, name string, ready func()) (*proto.Code, *proto.Code, string) {
+	port int, name string, revive *friend, ready func()) (*proto.Code, *proto.Code, string) {
 
 	keys, err := rdv.DerivePair(phrase)
 	if err != nil {
@@ -117,6 +175,10 @@ func (s *appState) runInvite(ctx context.Context, c *rdv.Client, phrase string, 
 	_, my, _, err := s.prepareCode(nil, conn, port, proto.RoleA, name)
 	if err != nil {
 		return nil, nil, "Ошибка: " + err.Error()
+	}
+	if revive != nil {
+		my.ReviveID = revive.ID
+		my.ReviveProof = reviveProof(revive.Key, my.Key)
 	}
 	codeStr, err := proto.MarshalCode(my)
 	if err != nil {

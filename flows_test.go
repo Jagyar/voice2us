@@ -58,7 +58,7 @@ func TestInviteJoinFlow(t *testing.T) {
 	ready := make(chan struct{})
 	inv := make(chan res, 1)
 	go func() {
-		my, peer, msg := s.runInvite(ctx, c, phrase, connA, 0, "Аня", func() { close(ready) })
+		my, peer, msg := s.runInvite(ctx, c, phrase, connA, 0, "Аня", nil, func() { close(ready) })
 		inv <- res{my, peer, msg}
 	}()
 	<-ready

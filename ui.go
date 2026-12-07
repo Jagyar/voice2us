@@ -74,6 +74,8 @@ type appState struct {
 	keepStop   context.CancelFunc
 	keepDone   chan struct{}
 	handled    map[string]bool
+	inv        *invite // активное приглашение (код может быть скрыт)
+	inviteBox  *fyne.Container
 	sockBusy   bool // UDP-сокет занят STUN-запросами/приглашением: сессию на нём пока не запускать
 	incomingEP proto.Endpoints
 
@@ -143,6 +145,9 @@ func section(title string) fyne.CanvasObject {
 }
 
 func heading(text string, align fyne.TextAlign) *widget.RichText {
+	if r := []rune(text); len(r) > 18 { // длинное имя не должно раздвигать окно
+		text = string(r[:17]) + "…"
+	}
 	return widget.NewRichText(&widget.TextSegment{
 		Text: text,
 		Style: widget.RichTextStyle{
@@ -184,10 +189,12 @@ func (s *appState) buildMain() {
 
 	s.updateBox = container.NewVBox()
 	s.connectBox = container.NewVBox()
+	s.inviteBox = container.NewVBox()
 	s.mainTop = container.NewVBox(
 		heading("Voice2Us", fyne.TextAlignLeading),
 		s.updateBox,
 		s.connectBox,
+		s.inviteBox,
 		section("Друзья"),
 		s.friendsBox,
 		container.NewGridWithColumns(2, inviteBtn, joinBtn),
@@ -356,7 +363,8 @@ func (s *appState) buildCall() {
 		layout.NewSpacer(),
 		s.callHead,
 		s.callStatus,
-		container.NewGridWithColumns(2, s.muteBtn, hangup),
+		s.muteBtn,
+		hangup,
 		widget.NewSeparator(),
 	)
 }
@@ -624,7 +632,11 @@ func (s *appState) rememberFriendNow(remote string) {
 	if s.myCode == nil || s.peerCode == nil {
 		return
 	}
-	if !s.upsertFriend(rememberConnection(s.myCode, s.peerCode, remote)) {
+	nf := rememberConnection(s.myCode, s.peerCode, remote)
+	if old := s.reviveTarget(); old != nil && old.ID != nf.ID {
+		s.reviveFriend(old, nf)
+		s.setStatus("Связь с " + old.Name + " восстановлена.")
+	} else if !s.upsertFriend(nf) {
 		s.setStatus("Список друзей полон — этот друг не сохранён. Удалите кого-нибудь.")
 	}
 	if s.conn != nil {
@@ -870,6 +882,9 @@ func (s *appState) finishCall(reason string) {
 }
 
 func (s *appState) shutdown() {
+	if s.inv != nil {
+		s.inv.cancel()
+	}
 	if s.quit != nil {
 		close(s.quit)
 		s.quit = nil
