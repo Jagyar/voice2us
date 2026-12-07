@@ -97,3 +97,14 @@ func TestCallScreenFitsWindow(t *testing.T) {
 		t.Errorf("главный экран шире окна: %.0f > %d", main, avail)
 	}
 }
+
+func TestAgoText(t *testing.T) {
+	for d, want := range map[time.Duration]string{
+		10 * time.Second: "только что", 5 * time.Minute: "5 мин назад",
+		3 * time.Hour: "3 ч назад", 72 * time.Hour: "3 дн. назад",
+	} {
+		if got := agoText(d); got != want {
+			t.Errorf("%v: %q != %q", d, got, want)
+		}
+	}
+}

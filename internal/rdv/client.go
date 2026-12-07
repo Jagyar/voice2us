@@ -48,6 +48,8 @@ func (c *Client) do(ctx context.Context, method, path string, body []byte) (*htt
 	}
 	resp, err := c.HTTP.Do(req)
 	if err != nil {
+		// Соединение могло «умереть» вместе с VPN или Wi-Fi — не переиспользуем.
+		c.HTTP.CloseIdleConnections()
 		return nil, nil, err
 	}
 	defer resp.Body.Close()

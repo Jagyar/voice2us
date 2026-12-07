@@ -71,6 +71,7 @@ type appState struct {
 	callID     string
 	callTimer  *time.Timer
 	callDlg    dialog.Dialog
+	ringing    bool // играет сигнал вызова
 	keepStop   context.CancelFunc
 	keepDone   chan struct{}
 	handled    map[string]bool
@@ -82,6 +83,7 @@ type appState struct {
 	inCall    bool
 	devicesOn atomic.Bool // потоковые операции с устройствами не должны пережить разговор
 	muted     bool
+	mutedA    atomic.Bool // копия muted для фоновых горутин
 	connected bool
 	callStart time.Time
 	rtt       int64
@@ -90,7 +92,9 @@ type appState struct {
 
 	// главный экран
 	friendsBox    *fyne.Container
-	updateBox     *fyne.Container // плашка «доступна новая версия»
+	updateBox     *fyne.Container // кнопка «Обновить» в шапке
+	peerMuteLbl   *widget.Label   // «у друга выключен микрофон»
+	updateTag     string          // версия, о которой сообщаем (пусто — обновлений нет)
 	connectBox    *fyne.Container // «Соединяемся… [Отмена]» до начала разговора
 	updateResult  *widget.Label
 	statusLabel   *widget.Label
@@ -187,12 +191,11 @@ func (s *appState) buildMain() {
 	inviteBtn.Importance = widget.HighImportance
 	joinBtn := widget.NewButtonWithIcon("У меня есть код", theme.LoginIcon(), s.onJoin)
 
-	s.updateBox = container.NewVBox()
+	s.updateBox = container.NewHBox()
 	s.connectBox = container.NewVBox()
 	s.inviteBox = container.NewVBox()
 	s.mainTop = container.NewVBox(
-		heading("Voice2Us", fyne.TextAlignLeading),
-		s.updateBox,
+		container.NewBorder(nil, nil, heading("Voice2Us", fyne.TextAlignLeading), s.updateBox),
 		s.connectBox,
 		s.inviteBox,
 		section("Друзья"),
@@ -216,6 +219,8 @@ func (s *appState) buildMain() {
 	s.urlResult.Wrapping = fyne.TextWrapWord
 	checkBtn := widget.NewButton("Сохранить и проверить", s.onSaveServer)
 
+	ringCheck := widget.NewCheck("Звуки звонка", func(on bool) { s.prefs.SetBool(prefRing, on) })
+	ringCheck.SetChecked(s.prefs.BoolWithFallback(prefRing, true))
 	updCheck := widget.NewCheck("Проверять обновления", func(on bool) {
 		s.prefs.SetBool(prefUpdateCheck, on)
 	})
@@ -230,7 +235,7 @@ func (s *appState) buildMain() {
 		widget.NewLabel("Сервер-«встречалка»"), s.urlEntry,
 		checkBtn, s.urlResult,
 		widget.NewSeparator(),
-		updCheck, updNow, s.updateResult,
+		ringCheck, updCheck, updNow, s.updateResult,
 	)
 
 	s.myCodeEntry = widget.NewMultiLineEntry()
@@ -353,6 +358,11 @@ func (s *appState) buildCall() {
 	s.callStatus.Alignment = fyne.TextAlignCenter
 	s.callStatus.Importance = widget.LowImportance
 
+	s.peerMuteLbl = widget.NewLabel("")
+	s.peerMuteLbl.Alignment = fyne.TextAlignCenter
+	s.peerMuteLbl.Importance = widget.WarningImportance
+	s.peerMuteLbl.Hide()
+
 	s.muteBtn = widget.NewButtonWithIcon("Выключить микрофон", theme.VolumeUpIcon(), func() {
 		s.setMuted(!s.muted)
 	})
@@ -363,6 +373,7 @@ func (s *appState) buildCall() {
 		layout.NewSpacer(),
 		s.callHead,
 		s.callStatus,
+		s.peerMuteLbl,
 		s.muteBtn,
 		hangup,
 		widget.NewSeparator(),
@@ -425,6 +436,18 @@ func (s *appState) startBackground() {
 	go s.pres.Run()
 	go s.watchDevices(s.quit)
 	s.startUpdateChecks(s.quit)
+	go func(quit <-chan struct{}) { // «5 мин назад» должно «стареть» само
+		t := time.NewTicker(time.Minute)
+		defer t.Stop()
+		for {
+			select {
+			case <-quit:
+				return
+			case <-t.C:
+				fyne.Do(s.renderFriends)
+			}
+		}
+	}(s.quit)
 }
 
 func (s *appState) onServerState(ok bool) {
@@ -441,6 +464,9 @@ func (s *appState) updateFooter() {
 		} else {
 			state = "сервер недоступен — звонок напрямую"
 		}
+	}
+	if s.updateTag != "" {
+		state += " · доступна " + s.updateTag
 	}
 	s.footerLabel.SetText("v" + version + " · " + state)
 }
@@ -573,9 +599,19 @@ func (s *appState) pump(sess *proto.Session, ctx context.Context) {
 				if s.engine != nil {
 					s.engine.ResetBuffers() // выкинуть накопленное за время разрыва
 				}
+				sess.SetMuted(s.mutedA.Load())
 				fyne.Do(func() {
 					s.rememberFriendNow(ev.Remote)
 					s.showCall(ev.Peer)
+				})
+			case proto.EvPeerMute:
+				muted := ev.Muted
+				fyne.Do(func() {
+					name := "Собеседник"
+					if s.peerCode != nil {
+						name = s.peerCode.Name
+					}
+					s.setPeerMuted(muted, name)
 				})
 			case proto.EvLost:
 				fyne.Do(func() {
@@ -695,8 +731,22 @@ func (s *appState) updateCallStatus() {
 	s.callStatus.SetText(txt)
 }
 
+// setPeerMuted показывает, что у собеседника выключен микрофон.
+func (s *appState) setPeerMuted(m bool, name string) {
+	if m {
+		s.peerMuteLbl.SetText(name + ": микрофон выключен")
+		s.peerMuteLbl.Show()
+	} else {
+		s.peerMuteLbl.Hide()
+	}
+}
+
 func (s *appState) setMuted(m bool) {
 	s.muted = m
+	s.mutedA.Store(m)
+	if s.session != nil {
+		s.session.SetMuted(m)
+	}
 	if s.engine != nil {
 		s.engine.SetMicMuted(m)
 	}
@@ -862,6 +912,7 @@ func (s *appState) finishCall(reason string) {
 	}
 	s.inCall = false
 	s.connected = false
+	s.peerMuteLbl.Hide()
 	s.session = nil
 	s.peerCode = nil
 	s.phase = phaseIdle
@@ -882,6 +933,12 @@ func (s *appState) finishCall(reason string) {
 }
 
 func (s *appState) shutdown() {
+	for _, f := range s.friends { // кто был в сети при закрытии — «видели только что»
+		if st, ok := s.statuses[f.ID]; ok && st.Online {
+			f.Seen = time.Now().Unix()
+		}
+	}
+	s.saveFriends(s.friends)
 	if s.inv != nil {
 		s.inv.cancel()
 	}

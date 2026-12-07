@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/container"
@@ -60,7 +61,7 @@ func TestRenderScreens(t *testing.T) {
 		s.spkPct.SetText("130%")
 
 		s.friends = []*friend{
-			{ID: "1", Name: "Аня"}, {ID: "2", Name: "Борис"}, {ID: "3", Name: "Саша"}, {ID: "4", Name: "Катя"},
+			{ID: "1", Name: "Аня"}, {ID: "2", Name: "Борис", Seen: time.Now().Add(-5 * time.Minute).Unix()}, {ID: "3", Name: "Саша"}, {ID: "4", Name: "Катя"},
 		}
 		s.serverKnown, s.serverOK = true, true
 		s.statuses = map[string]peerStatus{

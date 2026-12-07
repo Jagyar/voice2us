@@ -35,6 +35,7 @@ const (
 	PktPing      byte = 3
 	PktPong      byte = 4
 	PktBye       byte = 5
+	PktState     byte = 6 // флаги состояния собеседника (бит 0 — микрофон выключен)
 
 	wireEpochBytes = 8
 	wireSeqBytes   = 4

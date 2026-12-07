@@ -12,9 +12,11 @@ import (
 	cryptorand "crypto/rand"
 	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"net"
 	"net/netip"
 	"strings"
+	"time"
 
 	"github.com/Jagyar/voice2us/internal/proto"
 	"github.com/Jagyar/voice2us/internal/rdv"
@@ -32,7 +34,22 @@ type friend struct {
 	Name string          `json:"name"`
 	Role proto.Role      `json:"role"` // наша роль в этой паре
 	Key  []byte          `json:"key"`
-	Peer proto.Endpoints `json:"peer"` // последние известные адреса (запасной прямой звонок)
+	Peer proto.Endpoints `json:"peer"`           // последние известные адреса (запасной прямой звонок)
+	Seen int64           `json:"seen,omitempty"` // когда друг последний раз был в сети (unix, сек)
+}
+
+// agoText — «только что», «5 мин назад», «2 ч назад», «3 дн. назад».
+func agoText(d time.Duration) string {
+	switch {
+	case d < time.Minute:
+		return "только что"
+	case d < time.Hour:
+		return fmt.Sprintf("%d мин назад", int(d.Minutes()))
+	case d < 48*time.Hour:
+		return fmt.Sprintf("%d ч назад", int(d.Hours()))
+	default:
+		return fmt.Sprintf("%d дн. назад", int(d.Hours()/24))
+	}
 }
 
 // side — наша сторона на «встречалке» ("a"/"b").

@@ -8,6 +8,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"strings"
 	"time"
 
 	"fyne.io/fyne/v2"
@@ -17,6 +18,7 @@ import (
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
 
+	"github.com/Jagyar/voice2us/internal/audio"
 	"github.com/Jagyar/voice2us/internal/proto"
 	"github.com/Jagyar/voice2us/internal/stun"
 )
@@ -25,6 +27,7 @@ const (
 	callTimeout     = 45 * time.Second
 	incomingTimeout = 40 * time.Second
 	keepEvery       = 20 * time.Second
+	prefRing        = "ring" // bool: звуки звонка, по умолчанию включены
 )
 
 func randHex(n int) string {
@@ -44,6 +47,9 @@ func (s *appState) friendLine(f *friend) (text string, col fyne.ThemeColorName, 
 	case !have:
 		return "проверяем…", theme.ColorNameDisabled, false
 	case !st.Online:
+		if f.Seen > 0 {
+			return "не в сети · " + strings.TrimSuffix(agoText(time.Since(time.Unix(f.Seen, 0))), " назад"), theme.ColorNameDisabled, false
+		}
 		return "не в сети", theme.ColorNameDisabled, false
 	case st.State == stInCall:
 		return "в разговоре", theme.ColorNameWarning, false
@@ -142,7 +148,12 @@ func (s *appState) onPeerStatus(id string, st peerStatus) {
 	if f == nil {
 		return // друга удалили, пока шёл запрос
 	}
+	prev, hadPrev := s.statuses[id]
 	s.statuses[id] = st
+	if st.Online != (hadPrev && prev.Online) && !st.Err {
+		f.Seen = time.Now().Unix() // пришёл или ушёл — оба момента «последний раз в сети»
+		s.saveFriends(s.friends)
+	}
 	s.renderFriends()
 
 	switch s.phase {
@@ -383,7 +394,29 @@ func (s *appState) stopKeep(after func()) {
 
 // --- диалоги ---
 
+// startRing включает сигнал вызова (если не отключён в настройках).
+func (s *appState) startRing(kind audio.Tone) {
+	if s.engine == nil || s.inCall || !s.prefs.BoolWithFallback(prefRing, true) {
+		return
+	}
+	if err := s.engine.PlayTone(kind, s.spkSelect.Selected); err == nil {
+		s.ringing = true
+	}
+}
+
+func (s *appState) stopRing() {
+	if !s.ringing {
+		return
+	}
+	s.ringing = false
+	s.engine.StopTone()
+	if !s.inCall {
+		s.engine.StopDevices() // индикатор не должен гореть без разговора
+	}
+}
+
 func (s *appState) dismissCallDialog() {
+	s.stopRing()
 	if s.callTimer != nil {
 		s.callTimer.Stop()
 		s.callTimer = nil
@@ -413,6 +446,7 @@ func (s *appState) showWaitDialog(f *friend) {
 	d.Resize(fyne.NewSize(300, 0))
 	d.Show()
 	s.callDlg = d
+	s.startRing(audio.ToneRingback)
 }
 
 // --- входящий звонок ---
@@ -443,6 +477,7 @@ func (s *appState) showIncoming(f *friend, st peerStatus) {
 	d.Resize(fyne.NewSize(320, 0))
 	d.Show()
 	s.callDlg = d
+	s.startRing(audio.ToneIncoming)
 	s.callTimer = time.AfterFunc(incomingTimeout, func() {
 		fyne.Do(func() {
 			if s.phase == phaseIncoming && s.callID == st.Call {

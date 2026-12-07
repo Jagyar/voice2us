@@ -68,6 +68,10 @@ type Engine struct {
 	spkVol  atomic.Uint64
 	micMute atomic.Bool
 
+	tone    atomic.Int32 // Tone: сигнал вызова вместо звука разговора
+	toneCur Tone         // только из playback-колбэка
+	tonePos int
+
 	micRing  *ring       // захват -> сеть
 	jitRing  *ring       // сеть -> воспроизведение (джиттер-буфер)
 	starving atomic.Bool // playback-колбэк + ResetBuffers из другого потока
@@ -340,6 +344,19 @@ func (e *Engine) onPlaybackData(output, _ []byte, _ uint32) {
 
 	vol := math.Float64frombits(e.spkVol.Load())
 
+	if tn := Tone(e.tone.Load()); tn != ToneNone {
+		if tn != e.toneCur {
+			e.toneCur, e.tonePos = tn, 0
+		}
+		for i := 0; i < need; i++ {
+			v := clampSample(int(toneSample(tn, e.tonePos) * toneAmp * 32767 * math.Min(vol, 1.5)))
+			binary.LittleEndian.PutUint16(output[i*2:], uint16(v))
+			e.tonePos++
+		}
+		return
+	}
+	e.toneCur = ToneNone
+
 	if e.starving.Load() {
 		if e.jitRing.available() < jitterPrebuffer {
 			return
@@ -389,3 +406,16 @@ var errNoDevices = errStr("аудиоустройства не найдены")
 type errStr string
 
 func (e errStr) Error() string { return string(e) }
+
+// PlayTone открывает устройство воспроизведения (если ещё не открыто) и
+// включает сигнал вызова.
+func (e *Engine) PlayTone(t Tone, playbackName string) error {
+	if err := e.UsePlaybackByName(playbackName); err != nil {
+		return err
+	}
+	e.tone.Store(int32(t))
+	return nil
+}
+
+// StopTone выключает сигнал вызова.
+func (e *Engine) StopTone() { e.tone.Store(int32(ToneNone)) }

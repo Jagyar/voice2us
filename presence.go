@@ -10,7 +10,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"reflect"
+	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -172,15 +175,59 @@ func (p *presence) Stop() {
 	}
 }
 
+// netSignature — отпечаток сетевых интерфейсов и их адресов. Меняется при
+// включении/выключении VPN, смене Wi-Fi и т. п. (переменная — для тестов).
+var netSignature = func() string {
+	ifs, err := net.Interfaces()
+	if err != nil {
+		return ""
+	}
+	var parts []string
+	for _, ifc := range ifs {
+		if ifc.Flags&net.FlagUp == 0 || ifc.Flags&net.FlagLoopback != 0 {
+			continue
+		}
+		addrs, _ := ifc.Addrs()
+		for _, a := range addrs {
+			parts = append(parts, ifc.Name+"="+a.String())
+		}
+	}
+	sort.Strings(parts)
+	return strings.Join(parts, ",")
+}
+
+// networkChanged сбрасывает «сервер недоступен» и залипшие соединения, как
+// только поменялась сеть: проверка выполняется сразу, а не через паузу.
+func (p *presence) networkChanged() {
+	p.mu.Lock()
+	c := p.client
+	p.down = time.Time{}
+	p.lastHealth = time.Time{}
+	p.lastPut = map[string]time.Time{}
+	p.lastGet = map[string]time.Time{}
+	p.mu.Unlock()
+	if c != nil {
+		c.HTTP.CloseIdleConnections()
+	}
+}
+
 func (p *presence) Run() {
 	t := time.NewTicker(500 * time.Millisecond)
 	defer t.Stop()
+	sig, lastSig := netSignature(), time.Now()
 	for {
 		select {
 		case <-p.stop:
 			return
 		case <-t.C:
 		case <-p.wake:
+		}
+		if time.Since(lastSig) >= 2*time.Second {
+			lastSig = time.Now()
+			if ns := netSignature(); ns != sig {
+				sig = ns
+				p.networkChanged()
+			}
 		}
 		p.tick()
 	}

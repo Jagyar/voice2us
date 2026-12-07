@@ -2,6 +2,7 @@ package main
 
 import (
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"fyne.io/fyne/v2/test"
@@ -62,11 +63,12 @@ func TestUpdateBanner(t *testing.T) {
 	if len(s.updateBox.Objects) != 1 {
 		t.Fatal("плашка должна появиться")
 	}
-	s.prefs.SetString(prefSkipVersion, "v2.1.0")
-	s.hideUpdateBanner()
+	if !strings.Contains(s.footerLabel.Text, "v2.1.0") {
+		t.Fatalf("в подвале нет упоминания обновления: %q", s.footerLabel.Text)
+	}
 	s.onUpdateResult(&update.Release{Tag: "v2.1.0", URL: "u"}, nil, false)
-	if len(s.updateBox.Objects) != 0 {
-		t.Fatal("после «Позже» плашка этой версии не возвращается")
+	if len(s.updateBox.Objects) != 1 {
+		t.Fatal("кнопка обновления не должна пропадать, пока версия старая")
 	}
 	s.onUpdateResult(&update.Release{Tag: "v2.2.0", URL: "https://github.com/x/y/releases/tag/v2.2.0"}, nil, false)
 	if len(s.updateBox.Objects) != 1 {

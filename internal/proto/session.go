@@ -27,6 +27,7 @@ const (
 	EvStalled                    // переподключение затянулось — вероятно, нужен новый код
 	EvRTT                        // пришёл pong, известна задержка
 	EvPeerBye                    // друг завершил разговор
+	EvPeerMute                   // друг включил/выключил микрофон (Event.Muted)
 	EvStopped                    // сессия полностью завершена
 )
 
@@ -35,6 +36,7 @@ type Event struct {
 	Peer   string
 	Remote string // для EvConnected: адрес, с которого ответил друг
 	RTTms  int64
+	Muted  bool // для EvPeerMute
 	Reason string
 }
 
@@ -65,8 +67,29 @@ type Session struct {
 	lastRecv  atomic.Int64
 	lastAlt   atomic.Int64
 
+	muted     atomic.Bool  // наш микрофон выключен — сообщаем другу
+	peerMuted atomic.Int32 // 0 неизвестно, 1 включён, 2 выключен
+	stateCh   chan struct{}
+
 	stopOnce sync.Once
 	stopCh   chan struct{}
+}
+
+// SetMuted сообщает другу, выключен ли у нас микрофон (флаг дублируется
+// вместе с keepalive, поэтому потеря одного пакета не страшна).
+func (s *Session) SetMuted(m bool) {
+	s.muted.Store(m)
+	select {
+	case s.stateCh <- struct{}{}:
+	default:
+	}
+}
+
+func (s *Session) stateFlags() []byte {
+	if s.muted.Load() {
+		return []byte{1}
+	}
+	return []byte{0}
 }
 
 // NewSession creates a call session. The session key is taken from our code
@@ -96,6 +119,7 @@ func NewSession(conn *net.UDPConn, our, peer *Code) (*Session, error) {
 		events:   make(chan Event, 16),
 		inFrames: make(chan []int16, audioChanSize),
 		outAudio: make(chan []int16, 16),
+		stateCh:  make(chan struct{}, 1),
 		stopCh:   make(chan struct{}),
 	}, nil
 }
@@ -268,6 +292,16 @@ func (s *Session) recvLoop() {
 					s.emit(Event{Kind: EvRTT, RTTms: rtt})
 				}
 			}
+		case PktState:
+			if len(payload) >= 1 {
+				v := int32(1)
+				if payload[0]&1 != 0 {
+					v = 2
+				}
+				if s.peerMuted.Swap(v) != v {
+					s.emit(Event{Kind: EvPeerMute, Muted: v == 2})
+				}
+			}
 		case PktBye:
 			s.emit(Event{Kind: EvPeerBye, Peer: s.peer.Name})
 			s.shutdown()
@@ -297,6 +331,11 @@ func (s *Session) sendLoop(ctx context.Context) {
 			return
 		case <-s.stopCh:
 			return
+		case <-s.stateCh:
+			if s.connected.Load() {
+				send(PktState, s.stateFlags(), s.remote.Load())
+			}
+			continue
 		case <-tick.C:
 		}
 
@@ -320,6 +359,7 @@ func (s *Session) sendLoop(ctx context.Context) {
 				if now.Sub(lastKeep) >= keepaliveEvery {
 					lastKeep = now
 					send(PktKeepalive, nil, s.remote.Load())
+					send(PktState, s.stateFlags(), s.remote.Load())
 				}
 				if now.Sub(lastPing) >= pingEvery {
 					lastPing = now

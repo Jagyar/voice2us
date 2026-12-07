@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"fyne.io/fyne/v2"
-	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
 
@@ -19,9 +18,9 @@ import (
 )
 
 const (
-	prefUpdateCheck = "updateCheck" // bool, по умолчанию включено
-	prefSkipVersion = "skipVersion" // версия, о которой нажали «Позже»
-	updateEvery     = time.Hour
+	prefUpdateCheck     = "updateCheck"     // bool, по умолчанию включено
+	prefNotifiedVersion = "notifiedVersion" // о какой версии уже показывали системное уведомление
+	updateEvery         = time.Hour
 )
 
 // startUpdateChecks: первая проверка вскоре после запуска, дальше раз в час.
@@ -77,8 +76,6 @@ func (s *appState) onUpdateResult(rel *update.Release, err error, manual bool) {
 			s.updateResult.SetText("У вас последняя версия (v" + version + ").")
 		}
 		s.hideUpdateBanner()
-	case !manual && s.prefs.String(prefSkipVersion) == rel.Tag:
-		// о ней уже нажали «Позже»
 	default:
 		if manual {
 			s.updateResult.SetText("Доступна версия " + rel.Tag + ".")
@@ -88,31 +85,28 @@ func (s *appState) onUpdateResult(rel *update.Release, err error, manual bool) {
 }
 
 func (s *appState) hideUpdateBanner() {
+	s.updateTag = ""
 	s.updateBox.Objects = nil
 	s.updateBox.Refresh()
+	s.updateFooter()
 }
 
+// showUpdateBanner показывает яркую кнопку в шапке окна: заметна всегда,
+// закрыть её нельзя — пока версия старая, она на месте.
 func (s *appState) showUpdateBanner(rel *update.Release) {
-	title := widget.NewLabelWithStyle("Доступна версия "+rel.Tag, fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
-	sub := widget.NewLabel("Сейчас установлена v" + version)
-	sub.Importance = widget.LowImportance
-
-	download := widget.NewButtonWithIcon("Скачать", theme.DownloadIcon(), func() {
+	first := s.updateTag != rel.Tag
+	s.updateTag = rel.Tag
+	btn := widget.NewButtonWithIcon("Обновить до "+rel.Tag, theme.DownloadIcon(), func() {
 		if u, err := url.Parse(rel.URL); err == nil && u.Scheme == "https" {
 			_ = s.app.OpenURL(u)
 		}
 	})
-	download.Importance = widget.HighImportance
-	later := widget.NewButton("Позже", func() {
-		s.prefs.SetString(prefSkipVersion, rel.Tag)
-		s.hideUpdateBanner()
-	})
-
-	s.updateBox.Objects = []fyne.CanvasObject{
-		newCard(container.NewVBox(
-			title, sub,
-			container.NewGridWithColumns(2, download, later),
-		)),
-	}
+	btn.Importance = widget.HighImportance
+	s.updateBox.Objects = []fyne.CanvasObject{btn}
 	s.updateBox.Refresh()
+	s.updateFooter()
+	if first && s.prefs.String(prefNotifiedVersion) != rel.Tag {
+		s.prefs.SetString(prefNotifiedVersion, rel.Tag)
+		s.app.SendNotification(fyne.NewNotification("Voice2Us", "Вышла новая версия "+rel.Tag))
+	}
 }
