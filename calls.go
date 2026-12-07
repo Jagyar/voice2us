@@ -43,7 +43,7 @@ func (s *appState) friendLine(f *friend) (text string, col fyne.ThemeColorName, 
 	st, have := s.statuses[f.ID]
 	switch {
 	case s.serverKnown && !s.serverOK, have && st.Err:
-		return "сервер недоступен — звонок напрямую", theme.ColorNameDisabled, true
+		return "сервер недоступен", theme.ColorNameDisabled, true
 	case !have:
 		return "проверяем…", theme.ColorNameDisabled, false
 	case !st.Online:
@@ -84,6 +84,7 @@ func (s *appState) friendRow(f *friend) fyne.CanvasObject {
 	name := widget.NewLabelWithStyle(f.Name, fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
 	name.Truncation = fyne.TextTruncateEllipsis
 	status := widget.NewLabel(text)
+	status.Truncation = fyne.TextTruncateEllipsis
 	status.Importance = widget.LowImportance
 
 	call := widget.NewButton("Позвонить", func() { s.onCallFriend(f) })

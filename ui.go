@@ -174,7 +174,7 @@ func (s *appState) buildUI() {
 		s.mainBottom,
 	)
 	s.callTop.Hide()
-	s.win.SetContent(container.NewScroll(container.New(layout.NewCustomPaddedLayout(14, 14, 16, 16), body)))
+	s.win.SetContent(container.NewVScroll(container.New(layout.NewCustomPaddedLayout(14, 14, 16, 16), body)))
 
 	s.win.SetCloseIntercept(func() {
 		s.shutdown()
@@ -226,6 +226,7 @@ func (s *appState) buildMain() {
 	})
 	updCheck.SetChecked(s.prefs.BoolWithFallback(prefUpdateCheck, true))
 	s.updateResult = widget.NewLabel("")
+	s.updateResult.Wrapping = fyne.TextWrapWord
 	s.updateResult.Importance = widget.LowImportance
 	s.updateResult.Wrapping = fyne.TextWrapWord
 	updNow := widget.NewButton("Проверить сейчас", func() { s.checkUpdates(true) })
@@ -277,6 +278,7 @@ func (s *appState) buildMain() {
 	s.footerLabel = widget.NewLabel("")
 	s.footerLabel.Importance = widget.LowImportance
 	s.footerLabel.Alignment = fyne.TextAlignCenter
+	s.footerLabel.Wrapping = fyne.TextWrapWord
 
 	s.mainBottom = container.NewVBox(adv, s.statusLabel, s.footerLabel)
 }
